@@ -1,0 +1,329 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Revista Flipbook</title>
+  <meta name="description" content="Flipbook tipo revista con PDF.js + PageFlip. Detecta spreads, agrega gutter y portada simple." />
+
+  <!-- Estilos base -->
+  <style>
+    :root{ --bg:#0b0f17; --fg:#e8eefc; --muted:#9fb0d1; --accent:#7aa2ff; }
+    html,body{height:100%}
+    body{
+      margin:0; background:var(--bg); color:var(--fg);
+      font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,Arial;
+      display:flex; flex-direction:column; min-height:100vh;
+    }
+
+    header{
+      display:flex; align-items:center; justify-content:space-between; gap:.75rem;
+      padding:.75rem 1rem; border-bottom:1px solid rgba(255,255,255,.08);
+      position:sticky; top:0; z-index:10;
+      backdrop-filter: saturate(1.2) blur(6px);
+      background:linear-gradient(180deg, rgba(11,15,23,.85), rgba(11,15,23,.55));
+    }
+    header .brand{ display:flex; align-items:center; gap:.5rem; font-weight:800 }
+    header .brand small{ color:var(--muted); font-weight:600; letter-spacing:.2px }
+    .btn{
+      appearance:none; border:1px solid rgba(255,255,255,.12);
+      background:#111827; color:var(--fg);
+      padding:.45rem .8rem; border-radius:.7rem; cursor:pointer; font-weight:700;
+    }
+    .btn:hover{ border-color:rgba(255,255,255,.28) }
+
+    main{ flex:1; display:flex; align-items:center; justify-content:center; padding:1rem; }
+    #wrap{ width:min(1400px, 96vw); height:min(90vh, 880px); position:relative; display:flex; align-items:center; justify-content:center; }
+    #book{ width:100%; height:100%; }
+
+    /* Paginadores flotantes */
+    .pager{ position:absolute; inset:0; display:flex; justify-content:space-between; align-items:center; pointer-events:none; }
+    .pager button{ pointer-events:auto; width:44px; height:44px; border-radius:999px; display:grid; place-items:center }
+    .pager .left{ margin-left:.5rem } .pager .right{ margin-right:.5rem }
+
+    /* Loader */
+    #loader{ position:absolute; inset:0; display:grid; place-items:center; background:radial-gradient(1200px 600px at 50% -20%,rgba(122,162,255,.1),transparent 60%); }
+    .spinner{ width:46px; height:46px; border-radius:999px; border:3px solid rgba(255,255,255,.2); border-top-color:var(--accent); animation:spin 1s linear infinite }
+    @keyframes spin{ to{ transform:rotate(360deg) } }
+
+    /* Páginas internas (PageFlip) */
+    .page{
+      width:100%; height:100%;
+      display:flex; align-items:center; justify-content:center; overflow:hidden; background:#0a0a0a;
+      position:relative;
+    }
+    .page canvas{ width:100%; height:100%; object-fit:contain; background:#000 }
+
+    /* Gutter visual (sombra sutil en bordes interiores) */
+    .page.gutter-left::after,
+    .page.gutter-right::after{
+      content:""; position:absolute; top:0; bottom:0; width:28px; pointer-events:none;
+    }
+    .page.gutter-left::after{ left:0; background:linear-gradient(90deg, rgba(0,0,0,.45), transparent) }
+    .page.gutter-right::after{ right:0; background:linear-gradient(270deg, rgba(0,0,0,.45), transparent) }
+
+    footer{
+      padding:.75rem 1rem; display:flex; gap:.75rem; align-items:center; justify-content:center;
+      color:var(--muted); font-size:.9rem; border-top:1px solid rgba(255,255,255,.08)
+    }
+
+    /* Mensaje de alerta si no carga PageFlip desde CDN */
+    .warn{
+      position:absolute; top:64px; left:50%; transform:translateX(-50%);
+      background:#1f2937; border:1px solid #374151; padding:.6rem 1rem; border-radius:.6rem;
+      color:#d1d5db; font-size:.9rem; display:none; z-index:12;
+    }
+  </style>
+
+  <!-- PageFlip (CDN principal jsDelivr; fallback a unpkg por JS si falla) -->
+  <link id="pf-css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/st-pageflip@2.0.7/dist/page-flip.min.css" />
+  <script id="pf-js" defer src="https://cdn.jsdelivr.net/npm/st-pageflip@2.0.7/dist/page-flip.browser.min.js"></script>
+
+  <!-- PDF.js (lib + worker) -->
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2l2.39 4.84 5.34.78-3.86 3.76.91 5.32L12 14.77 6.22 16.7l.91-5.32L3.27 7.62l5.34-.78L12 2z" stroke="#7aa2ff"/></svg>
+      <span>Revista Flipbook</span>
+      <small>PDF.js + PageFlip</small>
+    </div>
+    <div class="actions" style="display:flex;gap:.5rem;align-items:center">
+      <button id="btnPrev" class="btn" title="Página anterior">⟵</button>
+      <button id="btnNext" class="btn" title="Página siguiente">⟶</button>
+      <button id="btnFS" class="btn"   title="Pantalla completa">Pantalla completa</button>
+    </div>
+  </header>
+
+  <main>
+    <div id="wrap">
+      <div id="book"></div>
+      <div id="loader"><div class="spinner"></div></div>
+      <div class="pager">
+        <button id="prev" class="btn left"  title="Página anterior">⟵</button>
+        <button id="next" class="btn right" title="Página siguiente">⟶</button>
+      </div>
+      <div id="warn" class="warn">PageFlip fue bloqueado por red/extensión. Intenta desactivar el bloqueador o usa el cargador local.</div>
+    </div>
+  </main>
+
+  <footer>
+    Pon tu PDF junto a este <em>index.html</em> y ajusta <code>PDF_FILE</code>. Si no se encuentra, te permitirá elegirlo localmente.
+  </footer>
+
+  <!-- Selector local en caso de que no esté el PDF del repo -->
+  <input type="file" id="filePicker" accept="application/pdf" style="display:none" />
+
+  <script>
+    /* =================== CONFIG =================== */
+    // Cambia por el nombre real en tu repo (espacios válidos):
+    const PDF_FILE = 'CATALOGO NUEVO COMIENZO.pdf'; // ej. 'revista.pdf' o el tuyo con espacios
+    const SHOW_COVER = true;        // Portada como página simple
+    const DETECT_SPREADS = true;    // Detecta páginas apaisadas (spreads) y las corta en dos
+    const SPREAD_THRESHOLD = 1.30;  // Ancho/alto > umbral => se considera doble página
+    const GUTTER_OVERLAP = 16;      // px de solape interno para que el corte no se note
+    const INSERT_BLANK_FIRST = false; // Si tu PDF empieza ya con portada, deja false
+
+    // Tamaño base del pliego visible (se escala responsivo)
+    const BASE_WIDTH = 1400; // pliego (2 páginas)
+    const BASE_HEIGHT = 900;
+
+    /* ================ Utilidades ================ */
+    function fullscreen(el){ if (document.fullscreenElement) document.exitFullscreen(); else el.requestFullscreen?.(); }
+    function calcPageSize(){
+      const wrap = document.getElementById('wrap');
+      const ratio = BASE_WIDTH/BASE_HEIGHT;
+      let w = wrap.clientWidth, h = wrap.clientHeight;
+      if (w/h > ratio) w = h*ratio; else h = w/ratio;
+      // PageFlip recibe tamaño de PÁGINA individual:
+      return { pageWidth: Math.floor(w/2), pageHeight: Math.floor(h) };
+    }
+    function ensurePageFlipLoaded(){
+      return new Promise((resolve)=>{
+        const done = ()=> resolve(!!(window.St && window.St.PageFlip));
+        if (document.readyState==='complete') setTimeout(done,0); else window.addEventListener('load',()=>setTimeout(done,0));
+      });
+    }
+    async function fallbackLoadPF(){
+      if (await ensurePageFlipLoaded()) return true;
+      // Carga alternativa desde unpkg si el CDN principal fue bloqueado:
+      const css2=document.createElement('link'); css2.rel='stylesheet'; css2.href='https://unpkg.com/st-pageflip/dist/page-flip.min.css'; document.head.appendChild(css2);
+      const js2=document.createElement('script'); js2.src='https://unpkg.com/st-pageflip/dist/page-flip.browser.min.js'; js2.defer=true; document.head.appendChild(js2);
+      return new Promise(res=>{ js2.onload=()=>res(!!(window.St&&window.St.PageFlip)); js2.onerror=()=>res(false); });
+    }
+
+    /* ================ Arranque ================ */
+    window.addEventListener('DOMContentLoaded', async () => {
+      // PDF.js worker
+      const pdfjsLib = window['pdfjsLib'];
+      pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+      // PageFlip disponible
+      const hasPF = await fallbackLoadPF();
+      if (!hasPF) document.getElementById('warn').style.display='block';
+
+      const loader = document.getElementById('loader');
+      const bookEl = document.getElementById('book');
+      const { pageWidth, pageHeight } = calcPageSize();
+
+      // Helpers PDF
+      async function loadPdfFromUrl(url){ return await pdfjsLib.getDocument({ url }).promise; }
+      async function loadPdfFromFile(file){ const buf=await file.arrayBuffer(); return await pdfjsLib.getDocument({ data: buf }).promise; }
+
+      async function pickLocalPdfUI(message){
+        loader.innerHTML = `<div style="text-align:center;color:#cdd7ff">${message}<br/><small>Elige un PDF local para previsualizarlo.</small></div>`;
+        const picker = document.getElementById('filePicker');
+        return new Promise((resolve,reject)=>{
+          picker.onchange = async ev => {
+            const f=ev.target.files?.[0];
+            if (!f) return reject(new Error('Sin archivo'));
+            try { resolve(await loadPdfFromFile(f)); }
+            catch(e){ reject(e); }
+          };
+          picker.click();
+        });
+      }
+
+      // Intenta cargar el PDF del repo; si no, pide local
+      let pdf;
+      try{
+        const head = await fetch(encodeURI(PDF_FILE), { method:'HEAD', cache:'no-store' });
+        if(!head.ok) throw new Error('HTTP '+head.status);
+        pdf = await loadPdfFromUrl(encodeURI(PDF_FILE));
+      }catch(e){
+        try{
+          pdf = await pickLocalPdfUI(`No se pudo cargar <b>${PDF_FILE}</b> (${e.message||e}).`);
+        }catch(err){
+          loader.innerHTML = `<div style="color:#ff9b9b">Error al leer PDF.<br><small>${err?.message||err}</small></div>`;
+          return;
+        }
+      }
+
+      // Calcula cuántas páginas de flip habrá (estimado)
+      let est = 0;
+      if (DETECT_SPREADS){
+        // Heurística rápida: mira la 1ª página
+        const p1 = await pdf.getPage(1);
+        const vp = p1.getViewport({ scale:1 });
+        const looksWide = vp.width / vp.height > SPREAD_THRESHOLD;
+        est = looksWide ? pdf.numPages * 2 : pdf.numPages;
+      } else {
+        est = pdf.numPages;
+      }
+      if (INSERT_BLANK_FIRST) est += 1;
+
+      // Crea contenedores .page
+      const temp = document.createElement('div');
+      const nodes = [];
+      for (let i=0;i<est;i++){
+        const d = document.createElement('div');
+        d.className = 'page';
+        const c = document.createElement('canvas');
+        c.width = pageWidth; c.height = pageHeight;
+        d.appendChild(c);
+        temp.appendChild(d);
+        nodes.push(d);
+      }
+
+      // Inicializa PageFlip (si está disponible)
+      let pageFlip = null;
+      if (hasPF){
+        pageFlip = new St.PageFlip(bookEl, {
+          width: pageWidth,
+          height: pageHeight,
+          size: 'stretch',
+          minWidth: 320,
+          minHeight: 420,
+          maxShadowOpacity: 0.6,
+          showCover: SHOW_COVER,
+          mobileScrollSupport: false,
+          usePortrait: false,          // fuerza pliego en horizontal
+          flippingTime: 700,
+          drawShadow: true,
+          startZIndex: 7,
+          autoSize: true
+        });
+        // Carga hijos reales (NodeList)
+        pageFlip.loadFromHTML(temp.children);
+      } else {
+        // Sin PageFlip: añade como páginas estáticas (degradado)
+        bookEl.appendChild(temp);
+      }
+
+      // Render del PDF -> canvases (con corte inteligente)
+      let outIndex = INSERT_BLANK_FIRST ? 1 : 0;
+      for (let i=1; i<=pdf.numPages; i++){
+        try{
+          const page = await pdf.getPage(i);
+          const vp0  = page.getViewport({ scale:1 });
+          const isSpread = DETECT_SPREADS && (vp0.width / vp0.height > SPREAD_THRESHOLD);
+
+          // Render temporal: si es spread, renderizamos al ancho de 2 páginas
+          const targetW = isSpread ? pageWidth * 2 : pageWidth;
+          const scale   = Math.min(targetW / vp0.width, pageHeight / vp0.height);
+          const vp      = page.getViewport({ scale });
+
+          const tmp = document.createElement('canvas');
+          tmp.width = Math.floor(vp.width);
+          tmp.height= Math.floor(vp.height);
+          await page.render({ canvasContext: tmp.getContext('2d'), viewport: vp }).promise;
+
+          if (isSpread){
+            // Cortar en izquierda/derecha con pequeño solape
+            const half = Math.floor(tmp.width/2);
+            // Izquierda
+            const leftNode = nodes[outIndex++];
+            const left = leftNode.querySelector('canvas');
+            const lw = half + Math.floor(GUTTER_OVERLAP/2);
+            left.width = lw; left.height = tmp.height;
+            left.getContext('2d').drawImage(tmp, 0, 0, lw, tmp.height, 0, 0, lw, tmp.height);
+            leftNode.classList.add('gutter-right');
+
+            // Derecha
+            const rightNode = nodes[outIndex++];
+            const right = rightNode.querySelector('canvas');
+            const rw = tmp.width - (half - Math.ceil(GUTTER_OVERLAP/2));
+            right.width = rw; right.height = tmp.height;
+            // origen X arranca en (half - overlap/2)
+            const sx = Math.max(0, half - Math.ceil(GUTTER_OVERLAP/2));
+            right.getContext('2d').drawImage(tmp, sx, 0, rw, tmp.height, 0, 0, rw, tmp.height);
+            rightNode.classList.add('gutter-left');
+          } else {
+            // Página normal (vertical): ocupa un lado
+            const node = nodes[outIndex++];
+            const cv = node.querySelector('canvas');
+            cv.width = tmp.width; cv.height = tmp.height;
+            cv.getContext('2d').drawImage(tmp, 0, 0);
+            // marca gutter según lado visible (opcional)
+            // si quieres resaltar más el pliegue, se puede estimar parity:
+            // (outIndex % 2 === 0) ? node.classList.add('gutter-right') : node.classList.add('gutter-left');
+          }
+        }catch(e){
+          console.error('Error renderizando página', i, e);
+        }
+      }
+
+      // UI lista
+      loader.style.display = 'none';
+
+      // Controles
+      const goPrev = ()=> pageFlip ? pageFlip.flipPrev() : null;
+      const goNext = ()=> pageFlip ? pageFlip.flipNext() : null;
+      document.getElementById('prev').onclick = goPrev;
+      document.getElementById('next').onclick = goNext;
+      document.getElementById('btnPrev').onclick = goPrev;
+      document.getElementById('btnNext').onclick = goNext;
+      document.getElementById('btnFS').onclick  = ()=> fullscreen(document.documentElement);
+
+      // Resize (reajusta sólo contenedor; no re-renderizamos para rendimiento)
+      window.addEventListener('resize', () => {
+        const s = calcPageSize();
+        if (pageFlip) pageFlip.update({ width: s.pageWidth, height: s.pageHeight });
+        document.querySelectorAll('.page canvas').forEach(cv => { cv.style.width='100%'; cv.style.height='100%'; });
+      });
+    });
+  </script>
+</body>
+</html>
